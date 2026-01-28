@@ -31,18 +31,12 @@ class Item(models.Model):
     unit_price = models.DecimalField(
         max_digits=10, decimal_places=2, default=0)
 
-    # For consumables: track expected consumption
     expected_consumption_rate = models.DecimalField(
-        max_digits=10,
-        decimal_places=2,
-        null=True,
-        blank=True,
+        max_digits=10, decimal_places=2, null=True, blank=True,
         help_text="Expected usage per day/project"
     )
 
-    # For returnables: track condition
     requires_condition_check = models.BooleanField(default=False)
-
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -77,12 +71,8 @@ class Stock(models.Model):
     condition = models.CharField(
         max_length=20, choices=CONDITION_CHOICES, default='good')
 
-    # For returnables assigned to specific users
     assigned_to = models.ForeignKey(
-        'accounts.User',
-        on_delete=models.SET_NULL,
-        null=True,
-        blank=True,
+        'accounts.User', on_delete=models.SET_NULL, null=True, blank=True,
         related_name='assigned_items'
     )
 
@@ -102,23 +92,16 @@ class DamageReport(models.Model):
         Stock, on_delete=models.CASCADE, related_name='damage_reports')
     reported_by = models.ForeignKey(
         'accounts.User', on_delete=models.SET_NULL, null=True)
-
     description = models.TextField()
     photo = models.ImageField(
         upload_to='damage_reports/', null=True, blank=True)
-
     is_repairable = models.BooleanField(default=True)
     estimated_repair_cost = models.DecimalField(
         max_digits=10, decimal_places=2, null=True, blank=True)
-
     last_assigned_to = models.ForeignKey(
-        'accounts.User',
-        on_delete=models.SET_NULL,
-        null=True,
-        blank=True,
+        'accounts.User', on_delete=models.SET_NULL, null=True, blank=True,
         related_name='damage_incidents'
     )
-
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

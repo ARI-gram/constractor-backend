@@ -1,13 +1,21 @@
-from rest_framework import generics, filters
+from rest_framework import generics, filters, status, serializers
+from rest_framework.decorators import api_view, permission_classes
+from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from django_filters.rest_framework import DjangoFilterBackend
-from .models import Supplier, PurchaseOrder, Invoice, Payment
+from django.db import transaction
+
+from sites.models import Location
+from inventory.models import Item, Stock
+from .models import (
+    Supplier, PurchaseOrder, Invoice, Payment,
+    GoodsReceivedNote, GoodsReceivedNoteItem
+)
 from .serializers import (
     SupplierSerializer, PurchaseOrderSerializer,
-    InvoiceSerializer, PaymentSerializer
+    InvoiceSerializer, PaymentSerializer,
+    GoodsReceivedNoteSerializer, CreateGoodsReceivedNoteSerializer
 )
-
-# Suppliers
 
 
 class SupplierListCreateView(generics.ListCreateAPIView):
@@ -144,3 +152,147 @@ class PaymentListCreateView(generics.ListCreateAPIView):
             paid_by=self.request.user,
             payment_number=payment_number
         )
+
+
+class GoodsReceivedNoteListView(generics.ListAPIView):
+    """List all GRNs for the company"""
+    permission_classes = [IsAuthenticated]
+    serializer_class = GoodsReceivedNoteSerializer
+    filter_backends = [filters.SearchFilter, DjangoFilterBackend]
+    search_fields = ['grn_number', 'supplier_name', 'delivery_note_number']
+    filterset_fields = ['status', 'receiving_location']
+    pagination_class = None
+
+    def get_queryset(self):
+        return GoodsReceivedNote.objects.filter(
+            company=self.request.user.company
+        ).select_related(
+            'received_by', 'receiving_location'
+        ).prefetch_related('items__item')
+
+
+class GoodsReceivedNoteDetailView(generics.RetrieveAPIView):
+    """Get specific GRN details"""
+    permission_classes = [IsAuthenticated]
+    serializer_class = GoodsReceivedNoteSerializer
+
+    def get_queryset(self):
+        return GoodsReceivedNote.objects.filter(
+            company=self.request.user.company
+        ).select_related(
+            'received_by', 'receiving_location'
+        ).prefetch_related('items__item')
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def create_goods_received_note(request):
+    """Create a new GRN and receive goods into warehouse"""
+    # Check permission
+    if not request.user.can_receive_goods:
+        return Response(
+            {'error': 'You do not have permission to receive goods'},
+            status=status.HTTP_403_FORBIDDEN
+        )
+
+    serializer = CreateGoodsReceivedNoteSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
+    data = serializer.validated_data
+
+    # Verify location exists and belongs to company
+    try:
+        location = Location.objects.get(
+            id=data['receiving_location'],
+            company=request.user.company,
+            location_type='warehouse'  # Only warehouses can receive goods
+        )
+    except Location.DoesNotExist:
+        return Response(
+            {'error': 'Warehouse location not found'},
+            status=status.HTTP_404_NOT_FOUND
+        )
+
+    with transaction.atomic():
+        # Create GRN
+        grn = GoodsReceivedNote.objects.create(
+            company=request.user.company,
+            received_by=request.user,
+            receiving_location=location,
+            supplier_name=data['supplier_name'],
+            delivery_note_number=data.get('delivery_note_number', ''),
+            invoice_number=data.get('invoice_number', ''),
+            vehicle_number=data.get('vehicle_number', ''),
+            driver_name=data.get('driver_name', ''),
+            driver_phone=data.get('driver_phone', ''),
+            notes=data.get('notes', ''),
+            status='draft'
+        )
+
+        # Create GRN items
+        for item_data in data['items']:
+            try:
+                item = Item.objects.get(
+                    id=item_data['item'],
+                    company=request.user.company
+                )
+            except Item.DoesNotExist:
+                raise serializers.ValidationError(
+                    f"Item with ID {item_data['item']} not found"
+                )
+
+            GoodsReceivedNoteItem.objects.create(
+                grn=grn,
+                item=item,
+                ordered_quantity=item_data.get('ordered_quantity', 0),
+                received_quantity=item_data['received_quantity'],
+                condition=item_data.get('condition', 'good'),
+                unit_price=item_data.get('unit_price', item.unit_price),
+                notes=item_data.get('notes', '')
+            )
+
+    return Response(
+        GoodsReceivedNoteSerializer(grn).data,
+        status=status.HTTP_201_CREATED
+    )
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def complete_goods_received_note(request, pk):
+    """Complete GRN and add stock to warehouse"""
+    if not request.user.can_receive_goods:
+        return Response(
+            {'error': 'You do not have permission to complete GRNs'},
+            status=status.HTTP_403_FORBIDDEN
+        )
+
+    try:
+        grn = GoodsReceivedNote.objects.get(
+            id=pk,
+            company=request.user.company
+        )
+    except GoodsReceivedNote.DoesNotExist:
+        return Response(
+            {'error': 'GRN not found'},
+            status=status.HTTP_404_NOT_FOUND
+        )
+
+    if grn.status != 'draft':
+        return Response(
+            {'error': 'GRN is already completed or cancelled'},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    with transaction.atomic():
+        # Mark as completed
+        grn.status = 'completed'
+        grn.save()
+
+        # Trigger stock updates for all items
+        for grn_item in grn.items.all():
+            grn_item.save()  # This will call _update_stock()
+
+    return Response(
+        GoodsReceivedNoteSerializer(grn).data,
+        status=status.HTTP_200_OK
+    )

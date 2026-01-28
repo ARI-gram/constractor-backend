@@ -4,10 +4,14 @@ from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from django_filters.rest_framework import DjangoFilterBackend
 from django.db import transaction
+
+from sites.models import Location
 from .models import Item, Stock, DamageReport
 from .serializers import (
-    ItemSerializer, StockSerializer, DamageReportSerializer,
-    StockAdjustmentSerializer
+    ItemSerializer,
+    StockSerializer,
+    DamageReportSerializer,
+    StockAdjustmentSerializer,
 )
 
 
@@ -20,7 +24,7 @@ class ItemListCreateView(generics.ListCreateAPIView):
     search_fields = ['name', 'item_code', 'description']
     ordering_fields = ['name', 'created_at', 'item_type']
     filterset_fields = ['item_type', 'is_active']
-    pagination_class = None  # Disable pagination
+    pagination_class = None
 
     def get_queryset(self):
         return Item.objects.filter(company=self.request.user.company)
@@ -45,7 +49,7 @@ class StockListView(generics.ListAPIView):
     filter_backends = [filters.SearchFilter, DjangoFilterBackend]
     search_fields = ['item__name', 'item__item_code', 'location__name']
     filterset_fields = ['location', 'condition', 'item__item_type']
-    pagination_class = None  # Disable pagination
+    pagination_class = None
 
     def get_queryset(self):
         return Stock.objects.filter(
@@ -86,15 +90,11 @@ def adjust_stock(request):
     """Adjust stock levels (add, remove, or set quantity)"""
     serializer = StockAdjustmentSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
-
     data = serializer.validated_data
 
     # Verify item belongs to user's company
     try:
-        item = Item.objects.get(
-            id=data['item'],
-            company=request.user.company
-        )
+        item = Item.objects.get(id=data['item'], company=request.user.company)
     except Item.DoesNotExist:
         return Response(
             {'error': 'Item not found'},
@@ -102,12 +102,9 @@ def adjust_stock(request):
         )
 
     # Verify location belongs to user's company
-    from sites.models import Location
     try:
         location = Location.objects.get(
-            id=data['location'],
-            company=request.user.company
-        )
+            id=data['location'], company=request.user.company)
     except Location.DoesNotExist:
         return Response(
             {'error': 'Location not found'},
@@ -115,7 +112,6 @@ def adjust_stock(request):
         )
 
     with transaction.atomic():
-        # Get or create stock record
         stock, created = Stock.objects.get_or_create(
             item=item,
             location=location,
@@ -123,7 +119,6 @@ def adjust_stock(request):
             defaults={'quantity': 0}
         )
 
-        # Apply adjustment
         if data['adjustment_type'] == 'add':
             stock.quantity += data['quantity']
         elif data['adjustment_type'] == 'remove':
@@ -138,10 +133,4 @@ def adjust_stock(request):
 
         stock.save()
 
-        # Log the adjustment (you can create a StockAdjustmentLog model later)
-        # For now, just return the updated stock
-
-    return Response(
-        StockSerializer(stock).data,
-        status=status.HTTP_200_OK
-    )
+    return Response(StockSerializer(stock).data, status=status.HTTP_200_OK)

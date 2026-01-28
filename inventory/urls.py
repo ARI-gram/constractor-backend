@@ -1,8 +1,11 @@
 from django.urls import path
 from .views import (
-    ItemListCreateView, ItemDetailView,
-    StockListView, StockByLocationView,
-    DamageReportListCreateView, adjust_stock
+    ItemListCreateView,
+    ItemDetailView,
+    StockListView,
+    StockByLocationView,
+    DamageReportListCreateView,
+    adjust_stock,
 )
 
 urlpatterns = [
